@@ -2806,6 +2806,99 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
     return res;
 }
 
+// TurboQuant integrity guard (Phase 9 / G1):
+//
+// The WHT rotation blocks in src/llama-graph.cpp are hand-maintained and gated
+// only on GGML_TYPE_TURBO* tensor types, so dropping one compiles fine and
+// corrupts output silently (2026-08-19 upstream-merge incident: garble from
+// token 1). This guard runs once per graph *build* (never on graph reuse) and
+// asserts that every attention layer fed turbo K/V in this graph got the
+// matching forward/inverse WHT node.
+//
+// The expected counts are derived per node from the same type/shape facts that
+// gate the blocks themselves (turbo K/V tensor types, FA-output head dim), so
+// per-layer mixed cache types (TURBO_LAYER_ADAPTIVE boundary-V), asymmetric
+// K=q8_0/V=turbo, MLA (V = view of K) and ISWA all need no special case.
+// This file/function was chosen because the 2026-08-19 merge churned only
+// llama-graph.cpp: a merge dropping a block cannot drop this check.
+static bool ggml_is_turbo_type(const ggml_tensor * t) {
+    return t && (t->type == GGML_TYPE_TURBO2_0
+              || t->type == GGML_TYPE_TURBO3_0
+              || t->type == GGML_TYPE_TURBO4_0);
+}
+
+static void llama_guard_turbo_wht_graph(ggml_cgraph * gf) {
+    int n_wht_fwd  = 0; // actual forward  WHT nodes in the graph (op_params[0] == 0)
+    int n_wht_inv  = 0; // actual inverse  WHT nodes in the graph (op_params[0] == 1)
+    int n_attn_k   = 0; // attention layers fed turbo K   (expect: one forward WHT each)
+    int n_attn_v   = 0; // attention layers fed turbo V   (expect: one inverse WHT each)
+    int n_wht_skip = 0; // turbo-V layers where the blocks' own ne[0]%group predicate skipped the inverse (never valid: cache heads are padded to 128 multiples)
+
+    const int n_nodes = ggml_graph_n_nodes(gf);
+    for (int i = 0; i < n_nodes; ++i) {
+        const ggml_tensor * node = ggml_graph_node(gf, i);
+
+        if (node->op == GGML_OP_TURBO_WHT) {
+            int dir = 0;
+            memcpy(&dir, node->op_params, sizeof(int)); // see ggml_turbo_wht
+            (dir == 0) ? ++n_wht_fwd : ++n_wht_inv;
+            continue;
+        }
+
+        if (node->op == GGML_OP_FLASH_ATTN_EXT) {
+            // FA node src = {q, k, v, mask}; permute/transpose preserve tensor
+            // type, and the f16 cast below the FA builder only touches F32, so
+            // src[1]/src[2] carry the per-layer cache tensor types directly.
+            const ggml_tensor * kk = node->src[1];
+            const ggml_tensor * vv = node->src[2];
+            if (ggml_is_turbo_type(kk)) {
+                ++n_attn_k;
+            }
+            if (ggml_is_turbo_type(vv)) {
+                // mirror the inverse-WHT block in build_attn_mha: the group comes
+                // from K when K is turbo (MLA: V is a view of K with ne[0]=512 vs
+                // K=576), else from V (asymmetric K=q8_0/V=turbo).
+                const ggml_tensor * group_src = ggml_is_turbo_type(kk) ? kk : vv;
+                const int64_t group = (group_src->ne[0] % 128 == 0) ? 128 : 64;
+                // the inverse WHT is applied to the FA output node itself:
+                (node->ne[0] % group == 0) ? ++n_attn_v : ++n_wht_skip;
+            }
+            continue;
+        }
+
+        // non-FA fallback: a MUL_MAT with a turbo operand is an attention K/V
+        // projection (model weights are never turbo types). The kq projection
+        // (k, q) and the kqv projection (v, soft_max(kq)) share the turbo-operand
+        // shape and are told apart by src[1] coming from SOFT_MAX.
+        if (node->op == GGML_OP_MUL_MAT && ggml_is_turbo_type(node->src[0])) {
+            if (node->src[1] && node->src[1]->op == GGML_OP_SOFT_MAX) {
+                const ggml_tensor * vv = node->src[0];
+                const int64_t group = (vv->ne[0] % 128 == 0) ? 128 : 64;
+                (node->ne[0] % group == 0) ? ++n_attn_v : ++n_wht_skip;
+            } else {
+                ++n_attn_k;
+            }
+            continue;
+        }
+    }
+
+    if (n_wht_fwd == 0 && n_wht_inv == 0 && n_attn_k == 0 && n_attn_v == 0 && n_wht_skip == 0) {
+        return; // no TurboQuant in this graph (or no attention): zero effect, zero logging
+    }
+
+    if (n_wht_fwd != n_attn_k || n_wht_inv != n_attn_v || n_wht_skip != 0) {
+        LLAMA_LOG_ERROR(
+            "%s: TurboQuant integrity check FAILED: graph has %d turbo-K and %d turbo-V "
+            "attention layers but %d forward / %d inverse TurboWHT nodes (skips=%d). "
+            "The hand-maintained TurboQuant WHT blocks in src/llama-graph.cpp are "
+            "missing or incomplete (likely dropped by an upstream merge - see the "
+            "2026-08-19 incident). Run scripts/check-turbo-wht.sh to identify the lost "
+            "block(s) and restore them before running with turbo* cache types.\n",
+            __func__, n_attn_k, n_attn_v, n_wht_fwd, n_wht_inv, n_wht_skip);
+        GGML_ABORT("TurboQuant WHT graph blocks missing - outputs would be garbage");
+    }
+}
+
 ggml_cgraph * llama_model::build_graph(const llm_graph_params & params) const {
     std::unique_ptr<llm_graph_context> llm = build_arch_graph(params);
 
@@ -2822,6 +2915,8 @@ ggml_cgraph * llama_model::build_graph(const llm_graph_params & params) const {
     llm->build_dense_out(dense_2_out_layers, dense_2_out_layers_b, dense_3_out_layers);
 
     llm->res->set_outputs(params);
+
+    llama_guard_turbo_wht_graph(llm->res->get_gf());
 
     return llm->res->get_gf();
 }
