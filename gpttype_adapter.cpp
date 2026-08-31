@@ -3014,6 +3014,21 @@ mtmd_context_params init_mtmd_ctx_params(bool mmproj_cpu, bool dryrun)
     return ctx_mtmd_params;
 }
 
+// Maps the koboldcpp.py --quantkv index to a ggml KV cache type.
+// 0=f16 1=bf16 2=q8_0 3=q5_1 4=q4_0 5=turbo2 6=turbo3 7=turbo4
+static ggml_type kv_quant_type_from_index(int idx) {
+    switch (idx) {
+        case 1:  return GGML_TYPE_BF16;
+        case 2:  return GGML_TYPE_Q8_0;
+        case 3:  return GGML_TYPE_Q5_1;
+        case 4:  return GGML_TYPE_Q4_0;
+        case 5:  return GGML_TYPE_TURBO2_0;
+        case 6:  return GGML_TYPE_TURBO3_0;
+        case 7:  return GGML_TYPE_TURBO4_0;
+        default: return GGML_TYPE_F16;
+    }
+}
+
 ModelLoadResult gpttype_load_model(const load_model_inputs inputs, FileFormat in_file_format, FileFormatExtraMeta in_file_format_meta)
 {
     is_quiet = inputs.quiet;
@@ -3449,8 +3464,8 @@ ModelLoadResult gpttype_load_model(const load_model_inputs inputs, FileFormat in
         //set some ctx params early so autofit can use them.
         llama_ctx_params.flash_attn_type = (kcpp_data->flash_attn?LLAMA_FLASH_ATTN_TYPE_ENABLED:LLAMA_FLASH_ATTN_TYPE_DISABLED);
         llama_ctx_params.swa_full = kcpp_data->swa_full;
-        llama_ctx_params.type_k = (inputs.quant_k==4?GGML_TYPE_Q4_0:(inputs.quant_k==3?GGML_TYPE_Q5_1:(inputs.quant_k==2?GGML_TYPE_Q8_0:(inputs.quant_k==1?GGML_TYPE_BF16:GGML_TYPE_F16))));
-        llama_ctx_params.type_v = (inputs.quant_v==4?GGML_TYPE_Q4_0:(inputs.quant_v==3?GGML_TYPE_Q5_1:(inputs.quant_v==2?GGML_TYPE_Q8_0:(inputs.quant_v==1?GGML_TYPE_BF16:GGML_TYPE_F16))));
+        llama_ctx_params.type_k = kv_quant_type_from_index(inputs.quant_k);
+        llama_ctx_params.type_v = kv_quant_type_from_index(inputs.quant_v);
 
         //apply overrides from autofit
         float tensor_split_temp[128] = {0}; //temp buffer for autofit

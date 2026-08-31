@@ -2074,11 +2074,24 @@ def load_model(model_filename):
             qkvval = 3
         elif qkvstr=="q4_0" or qkvstr=="2":
             qkvval = 4
+        elif qkvstr=="turbo2":
+            qkvval = 5
+        elif qkvstr=="turbo3":
+            qkvval = 6
+        elif qkvstr=="turbo4":
+            qkvval = 7
         if args.noflashattention:
-            inputs.quant_k = qkvval
-            inputs.quant_v = 0 if qkvval!=1 else qkvval
-            if qkvval>1:
-                print("\nWarning: Quantized KV was used without flash attention! This is NOT RECOMMENDED!\nOnly K cache can be quantized, and performance can suffer.\nIn some cases, it might even use more VRAM when doing a full offload.\nYou are strongly encouraged to use flash attention if you want to use quantkv.")
+            if qkvval>=5:
+                # TurboQuant KV requires flash attention: dequant is fused into the
+                # FA pipeline and there is no CPU path. The backend auto-enables FA,
+                # so quantize both caches and warn the user.
+                print("\nNote: TurboQuant KV (turbo2/turbo3/turbo4) requires Flash Attention, which has been re-enabled automatically despite --noflashattention.")
+                inputs.quant_k = inputs.quant_v = qkvval
+            else:
+                inputs.quant_k = qkvval
+                inputs.quant_v = 0 if qkvval!=1 else qkvval
+                if qkvval>1:
+                    print("\nWarning: Quantized KV was used without flash attention! This is NOT RECOMMENDED!\nOnly K cache can be quantized, and performance can suffer.\nIn some cases, it might even use more VRAM when doing a full offload.\nYou are strongly encouraged to use flash attention if you want to use quantkv.")
         else:
             inputs.quant_k = inputs.quant_v = qkvval
     else:
@@ -8561,7 +8574,7 @@ def show_gui():
     batchsize_values = ["-1","16","32","64","128","256","512","1024","2048","4096"]
     batchsize_text = ["Don't Batch","16","32","64","128","256","512","1024","2048","4096"]
     contextsize_text = ["256", "512", "1024", "2048", "3072", "4096", "5120", "6144", "7168", "8192", "9216", "10240", "11264", "12288", "13312", "14336", "15360", "16384", "18432", "20480", "22528", "24576", "26624", "28672", "30720", "32768", "36864", "40960", "45056", "49152", "53248", "57344", "61440", "65536", "73728", "81920", "90112", "98304", "106496", "114688", "122880", "131072", "147456", "163840", "180224", "196608", "212992", "229376", "245760", "262144" ]
-    quantkv_text = ["f16","bf16","q8_0","q5_1","q4_0"]
+    quantkv_text = ["f16","bf16","q8_0","q5_1","q4_0","turbo2","turbo3","turbo4"]
 
     if not any(runopts):
         exitcounter = 999
@@ -10089,6 +10102,12 @@ def show_gui():
                 qkvval = 3
             elif qkvstr=="q4_0" or qkvstr=="2":
                 qkvval = 4
+            elif qkvstr=="turbo2":
+                qkvval = 5
+            elif qkvstr=="turbo3":
+                qkvval = 6
+            elif qkvstr=="turbo4":
+                qkvval = 7
             quantkv_var.set(qkvval)
         if "usecuda" in mydict and mydict["usecuda"] is not None:
             if cublas_option is not None or hipblas_option is not None:
@@ -12855,7 +12874,7 @@ if __name__ == '__main__':
     advparser.add_argument("--password", metavar=('[API key]'), help="Enter a password required to use this instance. This key will be required for all text endpoints. Image endpoints are not secured. Can also be set with env var KCPP_PASSWORD", default=os.getenv('KCPP_PASSWORD',None))
     advparser.add_argument("--preloadstory", metavar=('[savefile]'), help="Configures a prepared story json save file to be hosted on the server, which frontends (such as KoboldAI Lite) can access over the API.", default="")
     advparser.add_argument("--prompt","-p", metavar=('[prompt]'), help="Passing a prompt string triggers a direct inference, loading the model, outputs the response to stdout and exits. Can be used alone or with benchmark.", type=str, default="")
-    advparser.add_argument("--quantkv", help="Sets the KV cache data type quantization, options are f16/bf16/q8_0/q5_1/q4_0. Requires Flash Attention for full effect, otherwise only K cache is quantized.",metavar=('[quantization level f16/bf16/q8_0/q5_1/q4_0]'), type=str, choices=["f16","bf16","q8_0","q5_1","q4_0","0","1","2","3"], default="f16")
+    advparser.add_argument("--quantkv", help="Sets the KV cache data type quantization, options are f16/bf16/q8_0/q5_1/q4_0/turbo2/turbo3/turbo4. Requires Flash Attention for full effect, otherwise only K cache is quantized. turbo2/turbo3/turbo4 are TurboQuant KV cache types (2/3/4-bit, CPU and GPU) and require Flash Attention: it is re-enabled automatically if --noflashattention was passed.",metavar=('[quantization level f16/bf16/q8_0/q5_1/q4_0/turbo2/turbo3/turbo4]'), type=str, choices=["f16","bf16","q8_0","q5_1","q4_0","turbo2","turbo3","turbo4","0","1","2","3"], default="f16")
     advparser.add_argument("--quiet", help="Enable quiet mode, which hides generation inputs and outputs in the terminal. Quiet mode is automatically enabled when running a horde worker.", action='store_true')
     advparser.add_argument("--ratelimit", metavar=('[seconds]'), help="If enabled, rate limit generative request by IP address. Each IP can only send a new request once per X seconds.", type=int, default=0)
     advparser.add_argument("--reasoningeffort", help="A quick way to set the default reasoning effort. API values override this.", type=str, choices=['default','none','low','medium','high'], default="default")
