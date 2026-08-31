@@ -403,6 +403,7 @@ add_library(ggml
             ggml/include/ggml-cpp.h
             ggml/src/ggml-quants.c
             ggml/src/ggml-quants.h
+            ggml/src/ggml-turbo-quant.c
             ggml/src/ggml-cpu/llamafile/sgemm.cpp
             ggml/src/ggml-cpu/llamafile/sgemm.h
             ggml/src/ggml-cpu/traits.cpp
