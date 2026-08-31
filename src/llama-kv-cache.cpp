@@ -20,6 +20,31 @@
 #define INNERQ_MAX_CHANNELS 128
 #endif
 
+// Pre-computed rotation matrices for TurboQuant pre-rotate-queries.
+// NOTE: the header has no include guard - include it exactly once per TU to avoid
+// duplicating ~128 KiB of rodata.
+#include "turbo-rotation-data.h"
+
+// Fill the TurboQuant rotation matrices and InnerQ scale into freshly allocated/cleared KV buffers.
+// ggml_backend_buffer_clear zeroes everything, so these must be re-written after every clear.
+static void llama_kv_init_turbo_rotation(ggml_tensor * rot, ggml_tensor * rot_inv, ggml_tensor * innerq) {
+    // ggml is column-major; C arrays are row-major. Storing a row-major matrix
+    // into ggml implicitly transposes it. ggml_mul_mat(A, x) computes A^T @ x.
+    // Store R for Q forward rotation, R^T for V inverse rotation
+    // ggml_mul_mat(A,x) computes A@x for row-major stored A (verified by test)
+    ggml_backend_tensor_set(rot, TURBO_ROTATION_R, 0, 128 * 128 * sizeof(float));
+    ggml_backend_tensor_set(rot_inv, TURBO_ROTATION_RT, 0, 128 * 128 * sizeof(float));
+
+    // Initialize InnerQ scale_inv to all 1.0 (identity scaling)
+    if (innerq != nullptr) {
+        float ones[INNERQ_MAX_CHANNELS];
+        for (int i = 0; i < INNERQ_MAX_CHANNELS; i++) {
+            ones[i] = 1.0f;
+        }
+        ggml_backend_tensor_set(innerq, ones, 0, INNERQ_MAX_CHANNELS * sizeof(float));
+    }
+}
+
 static bool ggml_is_power_of_2(int n) {
     return (n & (n - 1)) == 0;
 }
@@ -375,20 +400,9 @@ llama_kv_cache::llama_kv_cache(
 
         // Fill turbo rotation matrices AFTER buffer clear (clear zeroes everything)
         if (turbo_rotation != nullptr && turbo_rotation->buffer != nullptr && !hparams.no_alloc) {
-            #include "turbo-rotation-data.h"
-            // ggml is column-major; C arrays are row-major. Storing a row-major matrix
-            // into ggml implicitly transposes it. ggml_mul_mat(A, x) computes A^T @ x.
-            // Store R for Q forward rotation, R^T for V inverse rotation
-            // ggml_mul_mat(A,x) computes A@x for row-major stored A (verified by test)
-            ggml_backend_tensor_set(turbo_rotation, TURBO_ROTATION_R, 0, 128 * 128 * sizeof(float));
-            ggml_backend_tensor_set(turbo_rotation_inv, TURBO_ROTATION_RT, 0, 128 * 128 * sizeof(float));
-
-            // Initialize InnerQ scale_inv to all 1.0 (identity scaling)
-            if (turbo_innerq_scale_inv != nullptr && turbo_innerq_scale_inv->buffer != nullptr) {
-                float ones[INNERQ_MAX_CHANNELS];
-                for (int i = 0; i < INNERQ_MAX_CHANNELS; i++) ones[i] = 1.0f;
-                ggml_backend_tensor_set(turbo_innerq_scale_inv, ones, 0, INNERQ_MAX_CHANNELS * sizeof(float));
-            }
+            llama_kv_init_turbo_rotation(turbo_rotation, turbo_rotation_inv,
+                    turbo_innerq_scale_inv != nullptr && turbo_innerq_scale_inv->buffer != nullptr ?
+                    turbo_innerq_scale_inv : nullptr);
 
             LLAMA_LOG_INFO("%s: TurboQuant rotation matrices initialized (128x128)\n", __func__);
         }
@@ -484,6 +498,13 @@ void llama_kv_cache::clear(bool data) {
     if (data) {
         for (auto & [_, buf] : ctxs_bufs) {
             ggml_backend_buffer_clear(buf.get(), 0);
+        }
+
+        // Re-initialize turbo rotation matrices after buffer clear (clear zeroes everything)
+        if (turbo_rotation != nullptr && turbo_rotation->buffer != nullptr && !hparams.no_alloc) {
+            llama_kv_init_turbo_rotation(turbo_rotation, turbo_rotation_inv,
+                    turbo_innerq_scale_inv != nullptr && turbo_innerq_scale_inv->buffer != nullptr ?
+                    turbo_innerq_scale_inv : nullptr);
         }
     }
 }
