@@ -45,6 +45,25 @@ static void llama_kv_init_turbo_rotation(ggml_tensor * rot, ggml_tensor * rot_in
     }
 }
 
+// TurboQuant integrity probe (Phase 9 / G2): verify that a freshly filled / freshly
+// cleared buffer actually contains the rotation data. Every entry of TURBO_ROTATION_R
+// is +-1/(8*sqrt(2)) ~= 0.0884, so a zeroed buffer is detected instantly. Call sites
+// live OUTSIDE the refill if-blocks below, so a merge deleting the refill call (the
+// 2026-08-19 clear() garbage bug, fixed in 9ff3f5fa1) still leaves this probe in place.
+static void llama_kv_check_turbo_rotation(const ggml_tensor * rot, const char * where) {
+    float probe = 0.0f;
+    ggml_backend_tensor_get(rot, &probe, 0, sizeof(probe));
+    if (std::fabs(probe) < 1e-6f) {
+        LLAMA_LOG_ERROR(
+            "%s: TurboQuant integrity check FAILED: turbo_rotation[0] == %g after %s. "
+            "The rotation re-init after buffer clear (llama_kv_init_turbo_rotation) is "
+            "missing or ran before the clear (see the 2026-08-19 clear() garbage bug, "
+            "commit 9ff3f5fa1). Restore the re-init; running on with it produces garbage "
+            "output from the first token.\n", __func__, probe, where);
+        GGML_ABORT("TurboQuant rotation matrices not initialized");
+    }
+}
+
 static bool ggml_is_power_of_2(int n) {
     return (n & (n - 1)) == 0;
 }
@@ -469,6 +488,10 @@ llama_kv_cache::llama_kv_cache(
 
             LLAMA_LOG_INFO("%s: TurboQuant rotation matrices initialized (128x128)\n", __func__);
         }
+        // guard: outside the refill block on purpose (see llama_kv_check_turbo_rotation)
+        if (turbo_rotation != nullptr && turbo_rotation->buffer != nullptr && !hparams.no_alloc) {
+            llama_kv_check_turbo_rotation(turbo_rotation, "ctor fill");
+        }
         ctxs_bufs.emplace_back(std::move(ctx), buf);
     }
 
@@ -568,6 +591,10 @@ void llama_kv_cache::clear(bool data) {
             llama_kv_init_turbo_rotation(turbo_rotation, turbo_rotation_inv,
                     turbo_innerq_scale_inv != nullptr && turbo_innerq_scale_inv->buffer != nullptr ?
                     turbo_innerq_scale_inv : nullptr);
+        }
+        // guard: separate statement on purpose (see llama_kv_check_turbo_rotation)
+        if (turbo_rotation != nullptr && turbo_rotation->buffer != nullptr && !hparams.no_alloc) {
+            llama_kv_check_turbo_rotation(turbo_rotation, "cache clear");
         }
     }
 }
