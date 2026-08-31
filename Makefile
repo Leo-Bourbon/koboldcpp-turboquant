@@ -683,7 +683,7 @@ ggml-vulkan-shaders-noext.o: ggml/src/ggml-vulkan-shaders-noext.cpp ggml/include
 	$(CXX) $(CXXFLAGS) $(VKGEN_NOEXT_FORCE) $(VULKAN_FLAGS) -c $< -o $@
 
 # intermediate objects
-# TurboQuant integrity gate (Phase 9 / G3): the source-level WHT marker check runs
+# TurboQuant integrity gate: the source-level WHT marker check runs
 # whenever the unity object that compiles src/llama-graph.cpp is about to rebuild,
 # so a merge that dropped a hand-maintained WHT block fails the build before any
 # object is compiled or linked. NOTE: this deliberately guards inside the recipe
