@@ -1,4 +1,27 @@
-// Pre-computed rotation matrices for TurboQuant pre-rotate-queries
+// Pre-computed rotation matrices for TurboQuant pre-rotate-queries.
+//
+// AUTO-GENERATED. Generated from the Python TurboQuant reference
+// implementation (rotation seed 42 -> TURBO_SEED_ROTATION; the QJL matrix
+// seed 1042 -> TURBO_SEED_QJL is NOT in this file: this codebase generates
+// the QJL matrix at runtime in ggml/src/ggml-turbo-quant.c:36-37).
+// Regeneration path in the reference fork: benchmarks/generate_metal_matrices.py.
+//
+// Arrays (2 x 128x128 float = 128 KiB rodata; RT is declared first despite
+// the name):
+//   TURBO_ROTATION_R  = forward rotation matrix (fills the KV tensor
+//                       `turbo_rotation`, used for the Q pre-rotate WHT).
+//   TURBO_ROTATION_RT = its transpose (fills `turbo_rotation_inv`).
+// Entry magnitudes are all +-1/sqrt(128).
+//
+// FIDELITY: the data bytes below are byte-identical to the reference blob,
+// md5 5d1213d19d2c474ed1a48dcb6f34b7e5 (recorded 2026-09-01 against
+// /home/leo/Git/kobold-turboquant-plus/llama-cpp-turboquant/src/turbo-rotation-data.h).
+// This file's own md5 differs only because of this comment block. Never
+// regenerate the data: regeneration = new blob = new quality baseline.
+//
+// Included exactly ONCE per translation unit (no include guard - including it
+// twice would duplicate ~128 KiB of rodata). Currently included only from
+// src/llama-kv-cache.cpp:26.
 
 static const float TURBO_ROTATION_RT[128*128] = {
     -8.83883461e-02f, -8.83883461e-02f, -8.83883461e-02f, -8.83883461e-02f, 8.83883461e-02f, -8.83883461e-02f, -8.83883461e-02f, 8.83883461e-02f,

@@ -82,3 +82,48 @@ clear silently replaces the rotation with zeros and output quality collapses.
 construction and after every data clear, mirroring the reference
 implementation. This was the root cause of a garbled-output regression found
 during testing.
+
+## Concurrency and init posture
+
+### The `turbo3_cpu_wht_group_size` relay global
+
+`turbo3_cpu_wht_group_size` is a file-scope global defined in
+`ggml/src/ggml-turbo-quant.c` and extern-declared in
+`ggml/src/ggml-cpu/ops.cpp`. It relays the WHT group size from the graph to
+the quantizer: the SET_ROWS graph handler copies `op_params` into it before
+calling the type's `from_float`, and the turbo2/turbo3 quantize reference
+functions read it (falling back to a deterministic default when read outside
+SET_ROWS). It exists because the reference design (from
+llama-cpp-turboquant) has no other channel: ggml's quantize-trait path gives
+the codec no node/op context.
+
+It is safe today because every access is serialized: the SET_ROWS path runs
+with `n_tasks=1` (see the `ggml-cpu.c` dispatch), and ggml node barriers
+separate every SET_ROWS node from any concurrent SET_ROWS. KoboldCpp computes
+one graph at a time on a single libggml instance. It would become unsafe if
+two graphs ever quantized concurrently against one libggml instance - e.g. a
+multi-model / multi-slot parallel backend in a future fork, or a
+parallelization of the quantize path itself; such a change would need the
+group size moved to per-tensor or per-context state instead of a global.
+
+### Codec lazy-init posture
+
+The TurboQuant codec initializes its rotation matrix, QJL matrix, and shared
+PRNG state lazily (`turbo_init_rotation()` / `turbo_init_qjl()`), with
+check-then-set guards and no synchronization primitives - deliberately, to
+keep `ggml/src/ggml-turbo-quant.c` byte-identical to the reference. The
+guards are now primed eagerly instead of racing: `llama_kv_init_turbo_rotation()`
+performs a once-per-process codec prime (one small `ggml_quantize_chunk` call
+through the public API) while KV-cache init is still single-threaded, so the
+lazy guards only ever take their already-initialized fast path in normal
+operation, from any thread. Because the codec file itself carries no sync
+primitives, threaded tests that call the codec entry points *directly* while
+cold - bypassing the llama-side priming, as a standalone test binary does -
+can expose the original lazy-init race; such cold-start threaded tests are
+therefore report-only evidence, never a gate.
+
+### Provenance
+
+Provenance of the pre-computed rotation blob (generator, seeds, array
+semantics, reference md5) is recorded in the comment header of
+`src/turbo-rotation-data.h`.

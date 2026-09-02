@@ -43,6 +43,27 @@ static void llama_kv_init_turbo_rotation(ggml_tensor * rot, ggml_tensor * rot_in
         }
         ggml_backend_tensor_set(innerq, ones, 0, INNERQ_MAX_CHANNELS * sizeof(float));
     }
+
+    // Once-per-process eager prime of the TurboQuant codec lazy-init state.
+    // quantize_row_turbo4_0_ref calls turbo_init_rotation() AND turbo_init_qjl()
+    // at entry (ggml-turbo-quant.c), so one cheap chunk through the public
+    // ggml_quantize_chunk API primes all lazy codec state (rotation/QJL tables +
+    // shared PRNG state) while this init path is still single-threaded. After
+    // this, the codec's lazy check-then-set guards only ever take their
+    // initialized fast path from any thread, without touching the byte-fidelity
+    // codec file. Runs unconditionally here: it is a few microseconds and
+    // harmless on non-turbo models (this function is only called on the turbo
+    // KV-cache path anyway).
+    static bool s_turbo_codec_warmed = false;
+    if (!s_turbo_codec_warmed) {
+        float prime_src[128];
+        for (int i = 0; i < 128; i++) {
+            prime_src[i] = 1.0f / (1.0f + i); // deterministic filler, contents irrelevant
+        }
+        std::vector<uint8_t> prime_dst(ggml_row_size(GGML_TYPE_TURBO4_0, 128));
+        ggml_quantize_chunk(GGML_TYPE_TURBO4_0, prime_src, prime_dst.data(), 0, 1, 128, nullptr);
+        s_turbo_codec_warmed = true;
+    }
 }
 
 // TurboQuant integrity probe (Phase 9 / G2): verify that a freshly filled / freshly
